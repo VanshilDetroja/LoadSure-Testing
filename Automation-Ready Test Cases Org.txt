@@ -1,0 +1,434 @@
+Feature: Organization management (Super admin)
+  As a Super admin
+  I want to add, edit, delete, search and activate organizations
+  So that the platform's tenant accounts stay accurate
+
+  Background:
+    Given I am logged in as a "Super admin"
+    And I am on the "Organizations" page at path "/organizations"
+
+  # ---------- ADD: UI ----------
+  @add @ui @smoke
+  Scenario: Add organization modal shows all expected fields
+    When I click the "Add organization" button
+    Then the modal titled "Add organization" is visible
+    And the modal contains the field "Organization name"
+    And the modal contains the field "Email"
+    And the modal contains the field "Mobile number"
+    And the modal contains the field "Postal code"
+    And the modal contains the field "Address line 1"
+    And the modal contains the field "Address line 2"
+    And the modal contains the field "City"
+    And the modal contains the field "State"
+    And the modal contains the field "Login password"
+    And the modal contains the button "Upload"
+    And the modal contains the buttons "Cancel" and "Create organization"
+    And the helper text "PNG, JPEG or WebP, up to 2 MB" is visible
+    And the helper text "The organization signs in with its email and this password (8+ characters, a letter and a number)" is visible
+
+  @add @ui
+  Scenario: Mandatory fields show an asterisk and optional fields do not
+    When I click the "Add organization" button
+    Then the labels "Organization name", "Email", "Mobile number", "Postal code", "Address line 1", "City", "State" and "Login password" each show a red asterisk
+    And the label "Address line 2" shows no asterisk
+
+  @add @ui
+  Scenario: Cancel closes the Add modal without creating an organization
+    Given the organization list shows "4 total"
+    And I click the "Add organization" button
+    And I enter "QA Org One" in the "Organization name" field
+    When I click the "Cancel" button
+    Then the "Add organization" modal is closed
+    And the organization list shows "4 total"
+    And no row named "QA Org One" is visible
+
+  # ---------- ADD: positive ----------
+  @add @positive @smoke
+  Scenario: Create an organization with mandatory fields only
+    Given the organization list shows "4 total"
+    And I click the "Add organization" button
+    When I enter "QA Org One" in the "Organization name" field
+    And I enter "qa.org1@example.com" in the "Email" field
+    And I enter "9876543210" in the "Mobile number" field
+    And I enter "363641" in the "Postal code" field
+    And I enter "12 Industrial Area" in the "Address line 1" field
+    And I enter "Morbi" in the "City" field
+    And I enter "Gujarat" in the "State" field
+    And I enter "Test@1234" in the "Login password" field
+    And I click the "Create organization" button
+    Then the "Add organization" modal is closed
+    And the organization list shows "5 total"
+    And a row with name "QA Org One" and email "qa.org1@example.com" is visible
+    And that row shows "Morbi, Gujarat" under the name
+    And that row shows "0" in the "CLIENTS" column
+    And that row shows "0" in the "INSPECTORS" column
+
+  @add @positive
+  Scenario: Create an organization with all fields and a valid logo
+    Given I click the "Add organization" button
+    When I upload the file "logo.png" of size "500 KB" using the "Upload" button
+    And I enter "QA Org Two" in the "Organization name" field
+    And I enter "qa.org2@example.com" in the "Email" field
+    And I enter "9876543211" in the "Mobile number" field
+    And I enter "363641" in the "Postal code" field
+    And I enter "12 Industrial Area" in the "Address line 1" field
+    And I enter "Near Ceramic Zone" in the "Address line 2" field
+    And I enter "Morbi" in the "City" field
+    And I enter "Gujarat" in the "State" field
+    And I enter "Test@1234" in the "Login password" field
+    And I click the "Create organization" button
+    Then a row with name "QA Org Two" is visible
+    And that row shows the uploaded logo image instead of a letter avatar
+
+  # ---------- ADD: required fields ----------
+  @add @negative @validation
+  Scenario Outline: Creating an organization with a blank mandatory field is blocked
+    Given I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    And I clear the "<field>" field
+    When I click the "Create organization" button
+    Then an inline validation error is displayed for the "<field>" field
+    And the "Add organization" modal remains open
+    And no new row is added to the organization list
+
+    Examples:
+      | field               |
+      | Organization name   |
+      | Email               |
+      | Mobile number       |
+      | Postal code         |
+      | Address line 1      |
+      | City                |
+      | State               |
+      | Login password      |
+
+  @add @positive
+  Scenario: Address line 2 is optional
+    Given I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    And I clear the "Address line 2" field
+    When I click the "Create organization" button
+    Then the "Add organization" modal is closed
+    And a row with name "QA Org One" is visible
+
+  # ---------- ADD: field validation ----------
+  @add @negative @email
+  Scenario Outline: Invalid email format is rejected
+    Given I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    And I enter "<email>" in the "Email" field
+    When I click the "Create organization" button
+    Then an inline validation error is displayed for the "Email" field
+    And no new row is added to the organization list
+
+    Examples:
+      | email                |
+      | qa.org1example.com   |
+      | qa.org1@             |
+      | qa org@example.com   |
+      | @example.com         |
+
+  @add @negative @mobile
+  Scenario Outline: Invalid mobile number is rejected
+    Given I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    And I enter "<mobile>" in the "Mobile number" field
+    When I click the "Create organization" button
+    Then an inline validation error is displayed for the "Mobile number" field
+
+    Examples:
+      | mobile        |
+      | 98765abcde    |
+      | 987654321     |
+      | 0000000000000 |
+
+  @add @negative @postal
+  Scenario Outline: Invalid postal code is rejected
+    Given I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    And I enter "<postal>" in the "Postal code" field
+    When I click the "Create organization" button
+    Then an inline validation error is displayed for the "Postal code" field
+
+    Examples:
+      | postal  |
+      | 36364   |
+      | 3636411 |
+      | ABC123  |
+      | 000000  |
+
+  @add @password
+  Scenario Outline: Login password rules are enforced
+    Given I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    And I enter "<password>" in the "Login password" field
+    When I click the "Create organization" button
+    Then the outcome is "<outcome>"
+
+    Examples:
+      | password  | outcome  |
+      | Abcde12   | rejected |
+      | Abcdefgh  | rejected |
+      | 12345678  | rejected |
+      | Abcdefg1  | accepted |
+      | Pass@123! | accepted |
+
+  @add @negative @uniqueness @smoke
+  Scenario Outline: Duplicate organization name is rejected
+    Given an organization named "BMQC" exists
+    And I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    And I enter "<name>" in the "Organization name" field
+    When I click the "Create organization" button
+    Then an inline validation error is displayed for the "Organization name" field
+    And no new row is added to the organization list
+
+    Examples:
+      | name       |
+      | BMQC       |
+      | bmqc       |
+      |   BMQC     |
+
+  @add @negative @uniqueness @smoke
+  Scenario Outline: Duplicate organization email is rejected
+    Given an organization with email "sahil_bmqc@gmail.com" exists
+    And I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    And I enter "<email>" in the "Email" field
+    When I click the "Create organization" button
+    Then an inline validation error is displayed for the "Email" field
+    And no new row is added to the organization list
+
+    Examples:
+      | email                |
+      | sahil_bmqc@gmail.com |
+      | SAHIL_BMQC@GMAIL.COM |
+
+  @add @negative @security
+  Scenario: Script content in the organization name is not executed
+    Given I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    And I enter "<script>alert(1)</script>" in the "Organization name" field
+    When I click the "Create organization" button
+    Then no JavaScript alert dialog is displayed
+    And if a row is created its name is shown as plain text
+
+  @add @negative @logo
+  Scenario Outline: Logo file type and size rules are enforced
+    Given I click the "Add organization" button
+    When I upload the file "<file>" of size "<size>" using the "Upload" button
+    Then the logo upload is "<result>"
+
+    Examples:
+      | file      | size    | result   |
+      | logo.png  | 500 KB  | accepted |
+      | logo.jpg  | 500 KB  | accepted |
+      | logo.webp | 500 KB  | accepted |
+      | logo.gif  | 100 KB  | rejected |
+      | logo.pdf  | 100 KB  | rejected |
+      | big.png   | 2.1 MB  | rejected |
+
+  @add @negative
+  Scenario: Double-clicking Create makes only one organization
+    Given the organization list shows "4 total"
+    And I click the "Add organization" button
+    And I fill every field with the baseline valid data
+    When I double-click the "Create organization" button
+    Then the organization list shows "5 total"
+
+  # ---------- EDIT ----------
+  @edit @ui @smoke
+  Scenario: Edit modal opens prefilled with current values
+    Given an organization named "BMQC" exists
+    When I click the pencil icon in the "ACTIONS" column of the "BMQC" row
+    Then the modal titled "Edit organization" is visible
+    And the "Organization name" field contains "BMQC"
+    And the "Email" field contains "sahil_bmqc@gmail.com"
+    And the "New password" field is empty
+    And the helper text "Leave blank to keep the current password" is visible
+    And the buttons "Change" and "Remove" are visible next to "Organization logo" if a logo exists
+
+  @edit @positive @smoke
+  Scenario: Update the organization name
+    Given the "Edit organization" modal is open for "BMQC"
+    When I replace the "Organization name" field with "BMQC Updated"
+    And I click the "Save changes" button
+    Then the "Edit organization" modal is closed
+    And a row with name "BMQC Updated" is visible
+    And no row named "BMQC" is visible
+
+  @edit @positive
+  Scenario: Saving without changes raises no uniqueness error
+    Given the "Edit organization" modal is open for "BMQC"
+    When I click the "Save changes" button
+    Then the "Edit organization" modal is closed
+    And a row with name "BMQC" is visible
+
+  @edit @negative @uniqueness
+  Scenario Outline: Editing to another organization's unique value is rejected
+    Given the "Edit organization" modal is open for "BMQC"
+    When I replace the "<field>" field with "<value>"
+    And I click the "Save changes" button
+    Then an inline validation error is displayed for the "<field>" field
+    And the "Edit organization" modal remains open
+
+    Examples:
+      | field             | value                 |
+      | Organization name | Asian Quality Services |
+      | Email             | aqs_india@gmail.com   |
+
+  @edit @negative
+  Scenario: Clearing a mandatory field in Edit is blocked
+    Given the "Edit organization" modal is open for "BMQC"
+    When I clear the "Organization name" field
+    And I click the "Save changes" button
+    Then an inline validation error is displayed for the "Organization name" field
+
+  @edit @password @smoke
+  Scenario: A blank New password keeps the current password
+    Given the "Edit organization" modal is open for "BMQC"
+    When I leave the "New password" field empty
+    And I click the "Save changes" button
+    And I sign out
+    And I log in as organization "sahil_bmqc@gmail.com" with the old password
+    Then I am logged in successfully
+
+  @edit @password
+  Scenario: A valid New password replaces the old one
+    Given the "Edit organization" modal is open for "BMQC"
+    When I enter "NewPass@123" in the "New password" field
+    And I click the "Save changes" button
+    And I sign out
+    And I log in as organization "sahil_bmqc@gmail.com" with password "NewPass@123"
+    Then I am logged in successfully
+    When I sign out
+    And I log in as organization "sahil_bmqc@gmail.com" with the old password
+    Then the login is rejected
+
+  @edit @negative @password
+  Scenario: A weak New password is rejected
+    Given the "Edit organization" modal is open for "BMQC"
+    When I enter "abc123" in the "New password" field
+    And I click the "Save changes" button
+    Then an inline validation error is displayed for the "New password" field
+
+  @edit @logo
+  Scenario: Removing the logo shows the letter avatar
+    Given the "Edit organization" modal is open for "Test Ord"
+    When I click the "Remove" button next to "Organization logo"
+    And I click the "Save changes" button
+    Then the "Test Ord" row shows the letter avatar "T"
+
+  @edit @ui
+  Scenario: Cancel discards edits
+    Given the "Edit organization" modal is open for "BMQC"
+    When I replace the "Organization name" field with "Discarded Name"
+    And I click the "Cancel" button
+    Then a row with name "BMQC" is visible
+    And no row named "Discarded Name" is visible
+
+  # ---------- DELETE ----------
+  @delete @ui @smoke
+  Scenario: Delete confirmation dialog content
+    Given an organization named "Asian Quality Services" exists
+    When I click the trash icon in the "ACTIONS" column of the "Asian Quality Services" row
+    Then the modal titled "Delete organization" is visible
+    And the dialog text is "Delete Asian Quality Services? This cannot be undone."
+    And the buttons "Cancel" and "Delete" are visible
+
+  @delete @positive
+  Scenario: Cancel keeps the organization
+    Given the organization list shows "4 total"
+    When I click the trash icon in the "ACTIONS" column of the "Asian Quality Services" row
+    And I click the "Cancel" button
+    Then a row with name "Asian Quality Services" is visible
+    And the organization list shows "4 total"
+
+  @delete @positive @smoke
+  Scenario: Confirming delete removes the organization and updates the dashboard
+    Given an organization "Asian Quality Services" with "0" clients exists
+    And the organization list shows "4 total"
+    When I click the trash icon in the "ACTIONS" column of the "Asian Quality Services" row
+    And I click the "Delete" button
+    Then no row named "Asian Quality Services" is visible
+    And the organization list shows "3 total"
+    When I click "Dashboard" in the sidebar
+    Then the "Organizations" card shows "3"
+    And "Asian Quality Services" is not listed under "Recent organizations"
+
+  # ---------- STATUS ----------
+  @status @positive @smoke
+  Scenario: Toggling status to Inactive persists after refresh
+    Given the "BMQC" row shows the status "Active"
+    When I click the status toggle in the "BMQC" row
+    Then the "BMQC" row shows the status "Inactive"
+    When I refresh the page
+    Then the "BMQC" row shows the status "Inactive"
+
+  # ---------- SEARCH ----------
+  @search @positive
+  Scenario Outline: Search by name or email filters the list
+    When I enter "<term>" in the "Search by name or email" field
+    Then the organization list shows only rows matching "<expected>"
+
+    Examples:
+      | term                 | expected               |
+      | BMQC                 | BMQC                   |
+      | bmqc                 | BMQC                   |
+      | Asian                | Asian Quality Services |
+      | aqs_india@gmail.com  | Asian Quality Services |
+
+  @search @negative
+  Scenario: Search with no match shows an empty list
+    When I enter "zzzzz" in the "Search by name or email" field
+    Then no organization rows are displayed
+    When I clear the "Search by name or email" field
+    Then the organization list shows "4 total"
+
+  # ---------- PAGINATION ----------
+  @pagination
+  Scenario: Pagination with more than 20 organizations
+    Given 21 organizations exist
+    And "Rows per page" is set to "20"
+    When I click the "Next" button
+    Then the footer shows "Page 2 of 2"
+    And exactly 1 organization row is displayed
+    And the "Previous" button is enabled
+
+  # ---------- DASHBOARD SYNC ----------
+  @dashboard @smoke
+  Scenario: Dashboard Organizations card matches the list total
+    Given the organization list shows "4 total"
+    When I click "Dashboard" in the sidebar
+    Then the "Organizations" card shows "4"
+    And the "Recent organizations" panel lists the newest organization first
+
+  @dashboard
+  Scenario: Creating an organization increments the dashboard count
+    Given the "Organizations" card on the Dashboard shows "4"
+    When I create an organization using the baseline valid data
+    And I click "Dashboard" in the sidebar
+    Then the "Organizations" card shows "5"
+    And "QA Org One" is the first item under "Recent organizations"
+
+  @dashboard
+  Scenario: Client and inspector counts match the child pages
+    Given the "BMQC" row shows "2" in the "CLIENTS" column and "2" in the "INSPECTORS" column
+    When I open the "Clients" page and filter by organization "BMQC"
+    Then "2" clients are listed
+    When I open the "Inspectors" page and filter by organization "BMQC"
+    Then "2" inspectors are listed
+
+  # ---------- ACCESS CONTROL ----------
+  @security @negative @smoke
+  Scenario: Unauthenticated user is redirected to login
+    Given I am signed out
+    When I open the path "/organizations" directly
+    Then I am redirected to the login page
+
+  @security @negative
+  Scenario: Organization-level user cannot open the Organizations page
+    Given I am logged in as an organization user
+    When I open the path "/organizations" directly
+    Then access is denied or I am redirected
+    And no organization data is displayed
