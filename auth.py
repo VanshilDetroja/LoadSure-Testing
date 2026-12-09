@@ -1,151 +1,201 @@
-"""Label-first login helpers for the LoadSure UI.
+"""Login / logout helpers for the LoadSure UI.
 
-The login form must be allowed to finish its own request/navigation before the
-helper navigates to another page. This is important for React/Vue forms that
-submit asynchronously.
+`attempt_login` never raises for a rejected login; it returns a LoginResult
+with a readable reason (page message, login API status, screenshot path).
+`login_with_credentials` wraps it and raises RuntimeError on failure.
 """
 from __future__ import annotations
 
 import os
 import re
-from typing import Iterable
+from pathlib import Path
+from typing import NamedTuple
 
-from playwright.sync_api import Locator, Page, TimeoutError as PlaywrightTimeoutError, expect
-
+from playwright.sync_api import Locator, Page, expect
 
 LOGIN_URL_RE = re.compile(r"/login(?:/|$|\?)", re.I)
+ARTIFACT_DIR = Path("test-artifacts")
+
+EMAIL_SELECTOR = 'input[type="email"], input[autocomplete="username"], input[name*="email" i]'
+PASSWORD_SELECTOR = 'input[type="password"]'
+ERROR_WORDS_RE = re.compile(
+    r"invalid|incorrect|wrong|failed|not match|unauthori[sz]ed|already|another device|"
+    r"active session|too many|locked|inactive|disabled|not found|error",
+    re.I,
+)
 
 
-def _first_visible(candidates: Iterable[Locator]) -> Locator | None:
-    for candidate in candidates:
-        try:
-            if candidate.count() and candidate.first.is_visible():
-                return candidate.first
-        except Exception:  # A selector may become stale during a redirect.
-            continue
-    return None
+class LoginResult(NamedTuple):
+    ok: bool
+    detail: str = ""
 
 
-def _email_input(page: Page) -> Locator | None:
-    return _first_visible(
-        [
-            page.get_by_label(re.compile(r"email|username", re.I)),
-            page.get_by_role("textbox", name=re.compile(r"email|username", re.I)),
-            page.locator('input[type="email"]'),
-            page.locator('input[autocomplete="username"]'),
-            page.locator('input[name*="email" i]'),
-            page.locator('input[placeholder*="email" i]'),
-            page.locator('input[placeholder*="username" i]'),
-        ]
-    )
+def _is_visible(locator: Locator) -> bool:
+    try:
+        return locator.first.is_visible()
+    except Exception:
+        return False
 
 
-def _password_input(page: Page) -> Locator | None:
-    return _first_visible(
-        [
-            page.get_by_label(re.compile(r"password", re.I)),
-            page.get_by_role("textbox", name=re.compile(r"password", re.I)),
-            page.locator('input[type="password"]'),
-            page.locator('input[name*="password" i]'),
-            page.locator('input[placeholder*="password" i]'),
-        ]
-    )
-
-
-def _open_login_screen(page: Page, base_url: str) -> tuple[Locator, Locator]:
-    """Open dashboard; the app normally redirects unauthenticated users to /login."""
+def _open_login_form(page: Page, base_url: str) -> bool:
+    """Go to the login screen and wait for the email + password inputs."""
     root = base_url.rstrip("/")
-    page.goto(f"{root}/dashboard", wait_until="domcontentloaded")
-
-    email = _email_input(page)
-    password = _password_input(page)
-
-    if not email or not password:
-        login_path = os.getenv("LOGIN_PATH", "/login").strip() or "/login"
-        page.goto(f"{root}/{login_path.lstrip('/')}", wait_until="domcontentloaded")
-        email = _email_input(page)
-        password = _password_input(page)
-
-    if not email or not password:
-        raise AssertionError(
-            "Could not detect the login form. Expected visible Email and Password "
-            "fields. Check LOGIN_PATH and the selectors in pages/auth.py."
-        )
-    return email, password
-
-
-def _login_error_text(page: Page) -> str:
-    """Return a visible application alert, if the login page reports one."""
-    for locator in (page.get_by_role("alert"), page.locator('[role="alert"]'), page.locator(".alert, .error, .invalid-feedback")):
+    login_path = (os.getenv("LOGIN_PATH") or "/login").strip() or "/login"
+    for path in ("/dashboard", login_path):
+        page.goto(f"{root}/{path.lstrip('/')}", wait_until="domcontentloaded")
         try:
-            if locator.count():
-                pieces = [value.strip() for value in locator.all_inner_texts() if value.strip()]
-                if pieces:
-                    return " | ".join(pieces)
+            page.locator(EMAIL_SELECTOR).first.wait_for(state="visible", timeout=8_000)
+            page.locator(PASSWORD_SELECTOR).first.wait_for(state="visible", timeout=2_000)
+            return True
         except Exception:
             continue
-    return ""
+    return False
 
 
-def login_with_credentials(page: Page, base_url: str, email_value: str, password_value: str) -> None:
-    """Submit credentials, wait for the login UI to disappear, then open Dashboard.
+def _visible_message(page: Page) -> str:
+    """Collect any visible alert / toast / red text shown by the app."""
+    pieces: list[str] = []
+    selectors = (
+        '[role="alert"]',
+        '[role="status"]',
+        "[aria-live]",
+        '[class*="error" i]',
+        '[class*="toast" i]',
+        '[class*="text-red" i]',
+        '[class*="bg-red" i]',
+        '[class*="rose" i]',
+    )
+    for selector in selectors:
+        try:
+            loc = page.locator(selector)
+            for i in range(min(loc.count(), 10)):
+                item = loc.nth(i)
+                if item.is_visible():
+                    text = item.inner_text().strip()
+                    if text and text not in pieces:
+                        pieces.append(text)
+        except Exception:
+            continue
+    if not pieces:
+        try:
+            lines = page.locator("body").inner_text().splitlines()
+            pieces = [ln.strip() for ln in lines if ERROR_WORDS_RE.search(ln) and len(ln) < 300]
+        except Exception:
+            pass
+    return " | ".join(pieces)
 
-    Do not navigate to /dashboard immediately after clicking Sign in: doing so
-    can cancel an asynchronous login request before the app stores its session.
-    """
-    email, password = _open_login_screen(page, base_url)
+
+def attempt_login(
+    page: Page,
+    base_url: str,
+    email_value: str,
+    password_value: str,
+    *,
+    expect_dashboard: bool = True,
+) -> LoginResult:
+    """Try to sign in. Returns LoginResult(ok, detail) and never raises for a rejected login."""
+    if not _open_login_form(page, base_url):
+        return LoginResult(False, f"Login form not found at {page.url!r}. Check BASE_URL and LOGIN_PATH.")
+
+    email = page.locator(EMAIL_SELECTOR).first
+    password = page.locator(PASSWORD_SELECTOR).first
     email.fill(email_value)
     password.fill(password_value)
 
-    submit = _first_visible(
-        [
-            page.get_by_role("button", name=re.compile(r"log\s*in|login|sign\s*in|continue", re.I)),
-            page.locator('button[type="submit"]'),
-            page.locator('input[type="submit"]'),
-        ]
-    )
-    if submit:
-        submit.click()
-    else:
-        password.press("Enter")
+    submit = page.locator('button[type="submit"]').first
+    if not _is_visible(submit):
+        submit = page.get_by_role("button", name=re.compile(r"log\s*in|login|sign\s*in|continue", re.I)).first
 
-    # Wait for the login form to be dismissed by the application itself.
-    # This lets its fetch/XHR request and client-side session update complete.
+    api_note = ""
     try:
-        expect(email).not_to_be_visible(timeout=20_000)
-    except AssertionError as exc:
-        error_text = _login_error_text(page)
-        detail = f" Application message: {error_text}" if error_text else " No readable error message was displayed."
-        raise RuntimeError(
-            "Sign-in did not complete: the login form is still visible at "
-            f"{page.url!r}.{detail} Check the credentials in .env and confirm "
-            "that this account has Super Admin access."
-        ) from exc
+        # Let the app finish its own login request before doing anything else.
+        with page.expect_response(
+            lambda r: r.request.method in {"POST", "PUT"} and r.request.resource_type in {"fetch", "xhr"},
+            timeout=15_000,
+        ) as response_info:
+            submit.click()
+        response = response_info.value
+        try:
+            body = response.text()[:300]
+        except Exception:
+            body = "<unreadable>"
+        api_note = f" Login API: {response.request.method} {response.url} -> {response.status} {body!r}."
+    except Exception:
+        # No XHR seen (form may post normally); fall through to the UI checks.
+        pass
 
-    # Only navigate after the login form has disappeared (successful login UI transition).
-    dashboard_url = f"{base_url.rstrip('/')}/dashboard"
-    if not page.url.rstrip("/").endswith("/dashboard"):
-        page.goto(dashboard_url, wait_until="domcontentloaded")
-
-    # If the application silently redirects back to login, authentication was not retained.
-    if LOGIN_URL_RE.search(page.url):
-        error_text = _login_error_text(page)
-        detail = f" Application message: {error_text}" if error_text else ""
-        raise RuntimeError(
-            "The application redirected back to the login page after sign-in. "
-            f"{detail} Verify the account role and session/cookie settings."
+    try:
+        page.wait_for_url(lambda url: not LOGIN_URL_RE.search(url), timeout=15_000)
+    except Exception:
+        ARTIFACT_DIR.mkdir(exist_ok=True)
+        shot = ARTIFACT_DIR / "login_failure.png"
+        try:
+            page.screenshot(path=str(shot), full_page=True)
+        except Exception:
+            pass
+        message = _visible_message(page) or "none found on page"
+        return LoginResult(
+            False,
+            f"Still on {page.url!r}. Page message: {message}.{api_note} Screenshot: {shot}",
         )
 
-    expect(page.get_by_role("heading", name=re.compile(r"dashboard", re.I))).to_be_visible(timeout=15_000)
+    if expect_dashboard:
+        if not page.url.rstrip("/").endswith("/dashboard"):
+            page.goto(f"{base_url.rstrip('/')}/dashboard", wait_until="domcontentloaded")
+        if LOGIN_URL_RE.search(page.url):
+            return LoginResult(False, "Redirected back to login after sign-in (session not retained).")
+        try:
+            expect(page.get_by_role("heading", name=re.compile(r"dashboard", re.I)).first).to_be_visible(
+                timeout=15_000
+            )
+        except AssertionError:
+            return LoginResult(False, f"Dashboard heading not visible at {page.url!r}.")
+    return LoginResult(True, "")
+
+
+def login_with_credentials(
+    page: Page,
+    base_url: str,
+    email_value: str,
+    password_value: str,
+    *,
+    expect_dashboard: bool = True,
+) -> None:
+    result = attempt_login(page, base_url, email_value, password_value, expect_dashboard=expect_dashboard)
+    if not result.ok:
+        raise RuntimeError(
+            f"Sign-in failed for {email_value!r}. {result.detail} "
+            "If the message mentions another device/session, sign out of that account "
+            "everywhere (including other browsers) and rerun."
+        )
 
 
 def login_super_admin(page: Page, base_url: str) -> None:
-    """Log in using SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD from .env."""
     email = os.getenv("SUPER_ADMIN_EMAIL", "").strip()
     password = os.getenv("SUPER_ADMIN_PASSWORD", "")
     if not email or not password:
-        raise RuntimeError(
-            "Super Admin login credentials are missing. Create a .env file in the "
-            "project folder and set SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD."
-        )
+        raise RuntimeError("Set SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD in the .env file.")
     login_with_credentials(page, base_url, email, password)
+
+
+def sign_out(page: Page) -> bool:
+    """Click the app's Sign out / Log out control if it is visible. Returns True if clicked."""
+    if page.is_closed():
+        return False
+    pattern = re.compile(r"^\s*(sign out|log out|logout)\s*$", re.I)
+    candidates = (
+        page.get_by_role("link", name=pattern),
+        page.get_by_role("button", name=pattern),
+        page.get_by_text(pattern),
+    )
+    for locator in candidates:
+        try:
+            for index in range(locator.count()):
+                item = locator.nth(index)
+                if item.is_visible():
+                    item.click(timeout=5_000)
+                    page.wait_for_load_state("domcontentloaded")
+                    return True
+        except Exception:
+            continue
+    return False
